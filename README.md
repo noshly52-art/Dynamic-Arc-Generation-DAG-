@@ -33,7 +33,7 @@ This one's tricky. If it's a simple prompt injection addition (which most script
 If it's a script that overwrites or edits prompt injection directly (I haven't seen one that does), DAG's own prompt will never get a chance to work.
 
 **2. Scripts that use Plot Essentials as output**
-The only real fix is to merge the two Plot Essentials builders. It's usually just editing and deleting a few lines, but it can get harder depending on how readable the other script's code is.
+The only real fix is to merge the two Plot Essentials builders. It's usually just editing and deleting a few lines.
 
 **3. Scripts that use a Strip command**
 This includes Inner Self. There's a half fix: add Inner Self first, then DAG, so Dungeon AI runs Inner Self first and DAG after it. This causes DAG to overwrite Inner Self if they ever land on the same turn — which, given DAG's long interval, should be rare. This same ordering trick can work with other scripts too, but it'll interrupt whichever one runs a Strip command on that turn. I don't currently know of a way to fix this through a merge, though it might be possible.

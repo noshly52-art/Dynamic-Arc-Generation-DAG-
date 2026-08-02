@@ -1,0 +1,626 @@
+// =================================================
+// DYNAMIC ARC GENERATOR (DAG) - TOP-LEVEL CLOSURE
+// =================================================
+// Standalone script, own IIFE closure - same reasoning as MGO's: a
+// player may run DAG alongside other unrelated scripts in the same
+// scenario, so nothing declared inside this closure should be
+// reachable as a bare top-level name. Reruns fresh at the top of every
+// hook execution (Library text is prepended to Input/Context/Output
+// independently) - nothing declared here persists across hooks on its
+// own; only state.DAG does.
+
+const DAG = (() => {
+
+// -----------------------------
+// HOOK DISPATCHER
+// -----------------------------
+// Returned by the outer IIFE - the only thing exposed outside the
+// closure. Input gets no call at all: DAG has no requirement that
+// touches the player's raw text before Context assembles the prompt -
+// every phase either reads history/state (available in all three
+// hooks) or is inherently pre-generation (Context) or post-generation
+// (Output). See working notes for the full check against Input's one
+// unique capability.
+//
+// Returns bare `text` - relies on `text` already existing as an
+// ambient variable in the calling hook's own scope, same as MGO.
+
+return (hook) => {
+
+    // -----------------------------
+    // CONTEXT HOOK
+    // -----------------------------
+
+    if (hook === "context") {
+
+        // -----------------------------
+        // PHASE 1 - STATE INITIALIZATION
+        // -----------------------------
+
+        if (state.DAG === undefined) {
+            state.DAG = {};
+        }
+
+        // -----------------------------
+        // PHASE 2 - STORY CARD CREATION
+        // -----------------------------
+        // Creates the DAG Config card - the player-facing control panel for
+        // arc generation timing, arc length, and manual regen. Runs every
+        // turn, but the existence check means it only actually creates
+        // anything once: the first turn the card is missing (fresh install,
+        // or the player deleted it as a manual hard reset).
+        //
+        // Lives in Context specifically because Context is the only hook
+        // guaranteed to run on every turn type, including Retry and Continue -
+        // so the card is guaranteed to exist before Phase 3 tries to read it.
+
+        if (storyCards.find(card => card.title == "DAG Config") === undefined) {
+
+            addStoryCard(
+                "",
+                `Instructions and explanation in the Story Notes. Please read first.
+
+Master Enable: True
+Interval Turns: 20
+Regen Requested: False
+Long Arc Generation: False
+Short Arc Generation: True`,
+                "custom",
+                "DAG Config",
+                `Dynamic Arc Engine is a script based on SAE. It allows for the generation of Story arcs during gameplay. It posts the current story arc into the plot essentials, while saving your own plot essentials and allowing you to rewrite your own plot essential notes. The AI can use the story arc as a reference directly from the plot essentials during play. The script will give you a system message 1 turn before arc generation. If you do not like a generated arc, you can click Retry (only works on arc-generating turns) to regenerate the story arc.
+
+IMPORTANT
+Do not delete the ___ in the plot essentials. This is the delimiter. Without it, everything will be saved in the plot essentials as your own input, which permanently removes the current story arc from the script. If you accidentally deleted the ___, just keep the plot essentials as they are until the next arc generation and then delete the old arc.
+
+Arc Seed
+You can influence the story arc generation through the Arc Seed story card. For more information on how to use the Arc Seed, look at the Arc Seed story card notes.
+
+Master Enable: True by default. Turn to False to turn the script off entirely.
+
+Interval Turns: How many turns should pass until the next story arc generation. Changing the number resets the cooldown to the new number.
+
+Regen Requested: A manual flag to request a story arc generation on the next turn or retry.
+This serves as a one-time arc generation: turn the flag to true, take a turn or retry, then turn it back to false.
+Alternatively, this works if you don't get good results. Keep the generation on, advance the story or write a story action; now the AI has more input to generate an arc with. Turn it to false again once you are satisfied with your story arc to stop the generation.
+
+Arcs:
+Do not turn both flags to false or true. This will cause the script to behave unpredictably.
+Long Arc Generation: Encourages the AI to write a paragraph. This can take up a whole turn on occasion but will create more detailed story arcs.
+Short Arc Generation: Encourages the AI to write 2 sentences. The length of the sentences can vary; the AI likes to write long sentences for some reason. Less detailed and more generic, but less of a drain on context generation turns, which allows the AI to give longer responses.
+
+Possible problems with other scripts
+Any script that inserts or extracts part of the generated AI output might conflict with this. They could overwrite each other, merge in weird ways, or cancel each other out.
+Any script that uses direct prompt injection. Specifically for Inner Self, this could be solved by adding Inner Self first and DAG after it - that should let DAG's injection take priority if they ever land on the same turn. For other scripts that use prompt injection more frequently, it might require a dedicated prompt injection merge.
+Please note I have not tested this.
+
+Troubleshoot
+If any problems or bugs arise try deleting the config story card and take a turn.`,
+                { returnCard: false }
+            )
+        }
+
+        // -----------------------------
+        // PHASE 3 - CONFIG READOUT
+        // -----------------------------
+        // Reads the player's current settings out of the DAG Config card into
+        // state.DAG, live, every turn - never a cached copy, so a player's
+        // mid-story edit takes effect the same turn.
+        //
+        // No section-bounded extraction needed here (unlike MGO's Config
+        // Readout) - DAG Config has only five top-level fields, none of
+        // which repeat under multiple headers, so a flat line search is safe.
+        //
+        // configCard is guaranteed to exist here - Phase 2 just created it if
+        // it was missing, so no existence check is needed before reading it.
+
+        const configCard = storyCards.find(card => card.title == "DAG Config");
+        const entry = configCard.entry;
+        const entryLines = entry.split("\n");
+
+        state.DAG.masterEnable = (entryLines.find(line => line.includes("Master Enable:")) || "").toLowerCase().includes("true");
+        state.DAG.intervalTurns = parseInt((entryLines.find(line => line.includes("Interval Turns:")) || "").split(":")[1]);
+        state.DAG.regenRequested = (entryLines.find(line => line.includes("Regen Requested:")) || "").toLowerCase().includes("true");
+        state.DAG.longArcGeneration = (entryLines.find(line => line.includes("Long Arc Generation:")) || "").toLowerCase().includes("true");
+        state.DAG.shortArcGeneration = (entryLines.find(line => line.includes("Short Arc Generation:")) || "").toLowerCase().includes("true");
+
+        // -----------------------------
+        // PHASE 4 - ARC SEED STORY CARD CREATION
+        // -----------------------------
+        // Creates the Arc Seed card - a player-editable freeform card used
+        // later to feed seed material into arc generation. No readout phase
+        // needed for this card: unlike DAG Config, its content is injected
+        // directly into the prompt at generation time rather than parsed into
+        // state.DAG fields.
+
+        const ARC_SEED_TEMPLATE =
+`Write the story arc for the near future
+Use a neutral point of view narration style`;
+
+        // Template is not optional flavor text - the script has no other way
+        // to know what narrative distance an arc should aim for (a turn count
+        // alone means nothing to the model - see design discussion), so this
+        // card is now load-bearing. A blank card produces an ungrounded
+        // generation with no sense of scale, not just a plainer one.
+
+        if (storyCards.find(card => card.title == "Arc Seed") === undefined) {
+
+            addStoryCard(
+                "",
+                ARC_SEED_TEMPLATE,
+                "custom",
+                "Arc Seed",
+                `The arc seed was created with player freedom as the focus, which makes it a bit harder to explain and use, but the payoff is that you have massive freedom to design your arc generation.
+
+If you prefer to play instead of reading long descriptions, this is the only thing you need to know and potentially change.
+Write the story arc for the near future
+This is the arc span; it determines how much the AI is supposed to cover each arc. The AI has no concept of turns, so it needs a phrase telling it that. You probably want to individualize it based on your interval turns and story pacing.
+
+Proper explanations
+To properly explain how Arc Seed works, I have to explain a few things, so please be patient even if it is a long explanation.
+First you need to understand the injection prompt.
+[Base the following on your own understanding of the story so far.] [Seed material and instructions for the next arc: " + seedContent + "]
+The first part anchors the AI to the knowledge of the story it already has, natively, before Arc Seed adds anything. This includes:
+Recent Story (your last several actions - not a fixed number of turns, it scales with your available context)
+Plot Essentials
+Story Summary
+Author's Note
+Story cards whose triggers matched recently (at least the last 4 actions, more with additional available context)
+So everything already included in these sections does not need to be repeated in the Arc Seed to be considered. Note: unlike Plot Essentials, Story Summary can not be read or edited by this script at all - the platform does not expose it to scripting. It's still part of what the AI natively sees, just not something DAG can inspect or write to.
+seedContent is the Arc Seed. Here you can already see that the Arc Seed is designed for instructions and reference material. You can also see that the injection prompt has no instruction on how much content the arc should span - which is exactly why that's a requirement for the Arc Seed to provide. Left blank, the AI has no way to judge scale on its own, and testing showed it tends to default to something thin or generic, especially in Short Arc mode.
+You can not trigger story cards through the Arc Seed.
+
+Examples for using the arc seed
+Arc span
+The arc span is very flexible. You can change it to hours, minutes, months, or far into the future, even to something like "while staying in this city" or "while this quest is active."
+The imagination and preference are the limit.
+
+Weighting
+You can use the Arc Seed as a weighting option. If you mention things here that already exist in your Plot Essentials, Author's Note, or Story Cards, you give them more weight by mentioning them again.
+They're mentioned in the base understanding and now mentioned again, which gives them more weight and priority.
+
+Instructions
+Keep the story consistent with the following genres: Fantasy, Horror, Survival
+Focus on specific actions, themes, and so on
+Do not include these themes
+Display the arc as 10 short steps of what happens next (this might or might not work; I just made it up)
+Honestly, there is a lot you can come up with here that I can not think of.
+
+Temporary instructions
+For the next arc generation, introduce a quest to slay 6 garden gnomes
+For the next arc, lay the groundwork for the bard to seduce the dragon
+For the next arc, Karen will throw a temper tantrum because her coffee was decaf.
+Please remember to remove these temporary instructions before the next arc generation.`,
+                { returnCard: false }
+            )
+        }
+
+        // -----------------------------
+        // 4.1 - ARC SEED MIGRATION (BLANK CARD BACKFILL)
+        // -----------------------------
+        // Catches an Arc Seed card that already exists but is still blank
+        // under the OLD default (entry === "" at creation, before this
+        // template existed). The existence check above only ever fires once,
+        // on true creation - a player already running an earlier version of
+        // this script would otherwise keep a permanently blank card forever,
+        // silently missing the template and the generation guidance it
+        // carries. Gated on entry.trim() === "" specifically, not existence -
+        // so a player who has already written real seed content (even
+        // content that looks nothing like the template) is never touched or
+        // overwritten. Runs unconditionally every turn - cheap, idempotent,
+        // only ever does anything on the one turn it finds a genuinely blank
+        // card. Uses updateStoryCard, not a direct property write - keys is
+        // preserved from the existing card rather than reset to "", so any
+        // trigger keys the player may have set are not silently cleared as a
+        // side effect of this backfill.
+
+        const seedCardIndex = storyCards.findIndex(card => card.title == "Arc Seed");
+
+        if (seedCardIndex !== -1 && storyCards[seedCardIndex].entry.trim() === "") {
+            updateStoryCard(
+                seedCardIndex,
+                storyCards[seedCardIndex].keys,
+                ARC_SEED_TEMPLATE
+            );
+        }
+
+        // -----------------------------
+        // PHASE 5 - MASTER ENABLE GATE (CONTEXT)
+        // -----------------------------
+        // Stops all further DAG processing for this hook's run when the
+        // player has the script disabled. State init and both Story Card
+        // creation/readout steps (Phases 1-4) still run regardless of
+        // enabled, so the cards and state stay in sync even while disabled -
+        // this gate only blocks what comes after it.
+        //
+        // Returns text unmodified rather than using AI Dungeon's { stop: true } -
+        // stop: true halts the player's action itself, which is not what
+        // disabling this script should do. Returning early here just means
+        // Context contributes nothing further this turn; the story continues
+        // completely untouched.
+        //
+        // This same check will need to repeat as the first line of the Output
+        // branch once Output has real content to guard - a return here only
+        // exits this one hook's execution, it has no effect on Output's
+        // separate run later this same turn.
+
+        if (state.DAG.masterEnable === false) {
+            return text;
+        }
+
+        // -----------------------------
+        // PHASE 6 - NEW TURN CHECK (self-contained)
+        // -----------------------------
+        // Produces state.DAG.newTurn - distinguishes a genuine new action
+        // (including a bare Continue, which is its own action type alongside
+        // Do/Say/Story and advances info.actionCount the same way) from a
+        // Retry on the same slot (Retry = undo + continue, nets out to the
+        // same actionCount value, not a genuine new turn).
+
+        if (state.DAG.currentTurn === undefined) {
+            state.DAG.currentTurn = info.actionCount + 1;
+        }
+
+        if (state.DAG.currentTurn == info.actionCount) {
+            state.DAG.newTurn = true;
+            state.DAG.currentTurn = info.actionCount + 1;
+        } else {
+            state.DAG.newTurn = false;
+            state.DAG.currentTurn = info.actionCount + 1;
+        }
+
+        // -----------------------------
+        // PHASE 7 - COUNTDOWN
+        // -----------------------------
+
+        // -----------------------------
+        // 7.1 - SEED (FIRST RUN ONLY)
+        // -----------------------------
+        // lastIntervalTurns seeded first - failsafe so the very first
+        // comparison in 7.2 doesn't find it undefined, register as "changed,"
+        // and reset the cooldown on turn one even though the player never
+        // touched anything. cooldown seeded to 0, not intervalTurns - ensures
+        // an immediate trigger applies uniformly whether this is DAG being
+        // enabled for the very first time, or any other first-run case.
+
+        if (state.DAG.lastIntervalTurns === undefined) {
+            state.DAG.lastIntervalTurns = state.DAG.intervalTurns;
+        }
+
+        if (state.DAG.cooldown === undefined) {
+            state.DAG.cooldown = 0;
+        }
+
+        // -----------------------------
+        // 7.2 - CONFIG-CHANGE DETECTION
+        // -----------------------------
+        // Ungated - always evaluated first, every turn. Any edit to Interval
+        // Turns, raised or lowered, immediately restarts the cooldown at the
+        // new value - direction doesn't matter. intervalChanged is a plain
+        // local, not state - only needed by 7.3/7.4 within this same Context
+        // execution, never read across a hook boundary.
+
+        let intervalChanged = false;
+
+        if (state.DAG.intervalTurns != state.DAG.lastIntervalTurns) {
+            state.DAG.cooldown = state.DAG.intervalTurns;
+            state.DAG.lastIntervalTurns = state.DAG.intervalTurns;
+            intervalChanged = true;
+        }
+
+        // -----------------------------
+        // 7.3 - REGEN CHECK
+        // -----------------------------
+        // Gated against 7.2 - only runs if Interval Turns did NOT just
+        // change this turn, since 7.2 already fully resolved cooldown for
+        // this turn in that case. While regenRequested is true, cooldown is
+        // pinned to a full interval every turn - not just held wherever it
+        // happened to be sitting. This guarantees a full, fresh interval
+        // starts the moment regenRequested turns back off, rather than
+        // colliding with the interval trigger on the very same turn regen
+        // ends (a real bug traced through and caught during design -
+        // holding cooldown at whatever value it had when regen began could
+        // leave it one decrement away from 0, firing an interval-based
+        // trigger back-to-back with the regen-forced one).
+
+        if (intervalChanged === false && state.DAG.regenRequested === true) {
+            state.DAG.cooldown = state.DAG.intervalTurns;
+        }
+
+        // -----------------------------
+        // 7.4 - COOLDOWN REDUCTION
+        // -----------------------------
+        // Gated against both 7.2 and 7.3 - the ordinary decrement, only when
+        // neither an edit nor an active regen already resolved cooldown
+        // this turn. Only decrements on a genuine new turn - retries of an
+        // untriggered slot don't spend cooldown for nothing new happening.
+        // No floor guard here - cooldown is allowed to dip below 0 on
+        // purpose, since 7.5 is what catches and resets that.
+
+        if (intervalChanged === false && state.DAG.regenRequested === false && state.DAG.newTurn === true) {
+            state.DAG.cooldown = state.DAG.cooldown - 1;
+        }
+
+        // -----------------------------
+        // 7.5 - COOLDOWN RESET
+        // -----------------------------
+        // Fires once cooldown has gone below 0. Using < 0 rather than an exact
+        // -1 check makes this self-healing - even if something upstream ever
+        // let cooldown drift further negative than expected, this still
+        // catches and resets it, rather than getting permanently stuck once
+        // past a single specific value. This is what lets a triggered slot
+        // keep triggering across retries (cooldown parked at 0, trigger stays
+        // true via the <= 0 check in Trigger Evaluation) while still resetting
+        // cleanly to a full interval the moment one genuine new turn has
+        // actually passed - independent of whether that turn's arc generation
+        // succeeded. A failed or ignored generation simply loses that cycle;
+        // the player was already given a system message and the choice to
+        // retry is theirs, not something to force.
+        //
+        // Resets to intervalTurns - 1, not intervalTurns - found via 20-turn
+        // simulation that a plain intervalTurns reset made every cycle after
+        // the first land one turn late (spacing of intervalTurns + 1, not
+        // intervalTurns). Root cause: this reset turn is itself a genuine
+        // decrement (7.4 already ran this same turn, is what produced the
+        // -1 this check is catching) - resetting to the full value on top of
+        // that treats the reset turn as free, when it should count as the
+        // first turn already spent toward the new interval.
+
+        if (state.DAG.cooldown < 0) {
+            state.DAG.cooldown = state.DAG.intervalTurns - 1;
+        }
+
+        // -----------------------------
+        // PHASE 8 - PROMPT CONSTRUCTION
+        // -----------------------------
+
+        // -----------------------------
+        // 8.1 - TRIGGER EVALUATION
+        // -----------------------------
+        // Combines the two trigger sources into a single decision for this
+        // turn. regenRequested: player-forced, fires every turn it's active,
+        // independent of cooldown. cooldown <= 0: the standard pacing trigger -
+        // stays true across retries on its own, since 7.5 only resets cooldown
+        // once a genuine new turn has passed, not on trigger itself.
+
+        state.DAG.triggerArc = (state.DAG.regenRequested === true)
+            || (state.DAG.cooldown <= 0);
+
+        // -----------------------------
+        // 8.2 - SOURCING
+        // -----------------------------
+        // Only runs when triggerArc is true - no point reading the source on
+        // an ordinary turn that isn't generating an arc at all. Arc Seed is
+        // read raw, untrimmed of meaning - injected directly, not parsed, so
+        // whatever the player wrote is exactly what reaches the prompt.
+        //
+        // REMOVED: the recentContext history-scan that used to live here.
+        // Confirmed via platform documentation that AI Dungeon's own native
+        // context assembly already includes multiple recent Action/Input
+        // pairs (the "Recent Story" section) and treats the Last Action (or
+        // last AI output, on a Continue) as a Required element - never
+        // trimmed. That data was already reaching the model on every turn,
+        // with zero DAG involvement. A custom re-scrape of the same single
+        // most-recent AI response added nothing the model didn't already
+        // have, and concretely made things worse: it isolated exactly one
+        // scene (whatever happened to be last) and re-presented it as if it
+        // were curated "recent events," which is how a single long, narrow
+        // beat (e.g. one drawn-out scene) ended up dominating arc generation
+        // instead of the story's actual overall shape. The real gap was
+        // never volume of recent text - it was that the ARC: instruction
+        // gave the model no directive to actually ground itself in the
+        // context already sitting in front of it. See 8.3's new grounding
+        // clause, which addresses that directly instead.
+
+        let seedContent = "";
+
+        if (state.DAG.triggerArc === true) {
+
+            const seedCard = storyCards.find(card => card.title == "Arc Seed");
+            seedContent = seedCard.entry.trim();
+        }
+
+        // -----------------------------
+        // 8.3 - ASSEMBLY AND INJECTION
+        // -----------------------------
+        // PLAYTESTED - confirmed against live generation: continuity holds
+        // across successive arc-generation turns (Plot Essentials' "Current
+        // Arc:" line, Required/never-trimmed, gives the next generation a
+        // real anchor to build from), and the grounding clause reliably
+        // pulls the model toward the established story rather than freeform
+        // invention. Genre steering (via seed content) lands cleanly. POV/
+        // action-focus instructions are honored as branch-opening framing
+        // rather than closed personal action once a necessary initial
+        // commitment is made - "decouple, don't force" rather than strict
+        // enforcement, which is the intended behavior for a seed, not a bug.
+        //
+        // Separate short bracketed blocks, deliberately not concatenated into
+        // one sentence - same empirically-tested constraint as the original
+        // ARC: command itself: a longer combined instruction has caused the
+        // model to ignore it. The grounding clause is new - added because the
+        // model does not automatically treat "write an arc" as an instruction
+        // to build on the story already sitting in its context; without an
+        // explicit directive to do so, it tends to free-form invent rather
+        // than ground itself in what's already established, even though the
+        // relevant material (Recent Story, Last Action, Plot Essentials
+        // including the CURRENT arc about to be replaced) is already present
+        // as Required, never-trimmed context by the time this hook runs.
+        //
+        // Seed content is where narrative distance/goal now lives entirely -
+        // the script deliberately does not try to translate intervalTurns
+        // into a turn count for the model (a raw turn count has no fixed
+        // narrative meaning - a turn can be one line or an entire battle).
+        // The 4.1 default template ("Write the story arc for the near
+        // future" / "Use a neutral point of view narration style") is the
+        // playtested minimum that works if left untouched - full player
+        // customization is expected to replace or extend it, and testing
+        // confirmed the model prioritizes explicit content-menu instructions
+        // (e.g. genre lists) more reliably than pure narration-style asks
+        // when the two compete for space, especially under Short Arc mode.
+        //
+        // Long/short are two independent flags rather than one mode switch
+        // (see DAG Config); only one is expected to be true at a time, Short
+        // being the default. Both true or both false is not guarded against -
+        // the resulting broken/absent instruction is treated as the player's
+        // own deliberate choice, not a case to protect against.
+
+        if (state.DAG.triggerArc === true) {
+
+            let injection = "";
+
+            injection += "[Base the following on your own understanding of the story so far.] ";
+
+            if (seedContent !== "") {
+                injection += "[Seed material and instructions for the next arc: " + seedContent + "]" + " ";
+            }
+
+            if (state.DAG.longArcGeneration === true) {
+                injection += "[Begin your response with a paragraph in this format: ARC: <write a story arc>. Then continue the story normally on the next line.]";
+            }
+
+            if (state.DAG.shortArcGeneration === true) {
+                injection += "[Begin your response with 2 sentences in this format: ARC: <write a story arc>. Then continue the story normally on the next line.]";
+            }
+
+            text = text + " " + injection;
+        }
+
+    }
+
+    // -----------------------------
+    // OUTPUT HOOK
+    // -----------------------------
+
+    if (hook === "output") {
+
+        // -----------------------------
+        // PHASE 9 - MASTER ENABLE GATE (OUTPUT)
+        // -----------------------------
+        // Same reasoning as the Context-side gate (Phase 5), but repeated here
+        // because a return in Context has no effect on Output's own, separate
+        // execution later this same turn - each hook runs independently, so
+        // each needs its own gate if it has real content to guard. Output has
+        // nothing to contribute while DAG is disabled: no extraction, no
+        // archiving, no Plot Essentials rebuild, no system messages.
+
+        if (state.DAG.masterEnable === false) {
+            return text;
+        }
+
+        // -----------------------------
+        // PHASE 10 - OUTPUT EXTRACTION
+        // -----------------------------
+        // Local match only, not stored in state - naturally recomputed fresh
+        // every single Output execution (retry included), so no reset logic
+        // is ever needed. Copy if found, nothing if not - no separate
+        // success/failure state beyond that. Gated on triggerArc - no ARC:
+        // line to look for on an ordinary turn that isn't generating an arc
+        // at all. Left in scope (not re-declared) for System Messages and
+        // Plot Essentials Rebuild right after this, so the same match
+        // doesn't need recomputing there.
+
+        let match = null;
+
+        if (state.DAG.triggerArc === true) {
+
+            match = text.match(/^\s*ARC:\s*(.+)/);
+
+            if (match) {
+                state.DAG.currentArc = match[1].trim();
+
+                text = text.replace(match[0], "").trim();
+                // stripped before saving - the raw ARC: line never enters
+                // action history at all
+            }
+        }
+
+        // -----------------------------
+        // PHASE 11 - SYSTEM MESSAGES
+        // -----------------------------
+        // UI-only (state.message), not appended to text - no reason yet to
+        // put these in history. Not mutually exclusive: cooldown can sit at
+        // 1 the same turn regenRequested is also true (regen pins cooldown
+        // rather than decrementing it, so it can coincidentally hold at 1
+        // while also forcing triggerArc true via regenRequested alone). When
+        // both fire, 11.2 runs second and overwrites 11.1's warning with the
+        // generation result - intentional, not a bug: the player should see
+        // the actual result of what just happened, not a stale "coming up
+        // next" notice for something that already occurred this same turn.
+
+        // -----------------------------
+        // 11.1 - NEXT TURN WARNING
+        // -----------------------------
+
+        if (state.DAG.cooldown === 1) {
+            state.message = "A new story arc will be generated next turn.";
+        }
+
+        // -----------------------------
+        // 11.2 - GENERATION RESULT
+        // -----------------------------
+
+        if (state.DAG.triggerArc === true) {
+
+            if (match) {
+                state.message = "Arc generation successful, please check the Plot Essentials for the updated arc. Retry for new arc generation.";
+            } else {
+                state.message = "Arc generation failed, please retry. If arc generation keeps failing, turn Regen Requested = True and start a new turn.";
+            }
+        }
+
+        // -----------------------------
+        // 11.3 - INVALID CONFIG WARNING
+        // -----------------------------
+        // Runs last, deliberately overwriting whatever 11.1/11.2 may have set
+        // this turn - a non-numeric Interval Turns value breaks the script's
+        // own core timing, and that's true regardless of whether the player
+        // happens to be using regenRequested (which doesn't touch
+        // intervalTurns at all) this same turn. The fix is trivial - correct
+        // the value on the card - so this takes priority over any other
+        // message rather than being suppressed by unrelated activity. The
+        // player sees this every turn until it's actually fixed, not just
+        // when the broken field would otherwise matter.
+
+        if (Number.isNaN(state.DAG.intervalTurns)) {
+            state.message = "Invalid Interval Turns input. Script will not work until corrected.";
+        }
+
+        // -----------------------------
+        // PHASE 12 - PLOT ESSENTIALS REBUILD
+        // -----------------------------
+        // Runs only when a new arc was actually extracted this turn - on any
+        // other turn, or a failed extraction, Plot Essentials is left
+        // completely untouched, so a player's own edits made between arc
+        // generations are never overwritten. Read live from
+        // state.memory.context every time, not a cached copy - survives
+        // player edits made to their own portion between arc generations,
+        // since only the DAG-owned portion after the delimiter is ever
+        // discarded and rebuilt.
+
+        const DAG_DELIMITER = "___";
+
+        if (match) {
+
+            const currentField = state.memory.context || "";
+            let playerEssentials;
+
+            if (currentField.includes(DAG_DELIMITER)) {
+                playerEssentials = currentField.substring(0, currentField.indexOf(DAG_DELIMITER)).trim();
+            } else {
+                playerEssentials = currentField;
+                // no delimiter found - either the very first arc generation
+                // ever, or the player removed the delimiter while editing.
+                // Either way, treat the whole field as theirs rather than
+                // risk discarding something they wrote.
+            }
+
+            state.memory.context = playerEssentials
+                + "\n" + DAG_DELIMITER + "\n"
+                + "Current Arc: " + state.DAG.currentArc;
+        }
+
+    }
+
+    return text;
+}
+
+})();

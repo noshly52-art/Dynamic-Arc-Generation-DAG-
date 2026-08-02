@@ -1,0 +1,382 @@
+// =================================================
+// DYNAMIC ARC GENERATOR (DAG)
+// =================================================
+
+const DAG = (() => {
+
+// -----------------------------
+// HOOK DISPATCHER
+// -----------------------------
+
+return (hook) => {
+
+    // -----------------------------
+    // CONTEXT HOOK
+    // -----------------------------
+
+    if (hook === "context") {
+
+        // -----------------------------
+        // PHASE 1 - STATE INITIALIZATION
+        // -----------------------------
+
+        if (state.DAG === undefined) {
+            state.DAG = {};
+        }
+
+        // -----------------------------
+        // PHASE 2 - STORY CARD CREATION
+        // -----------------------------
+
+        if (storyCards.find(card => card.title == "DAG Config") === undefined) {
+
+            addStoryCard(
+                "",
+                `Instructions and explanation in the Story Notes. Please read first.
+
+Master Enable: True
+Interval Turns: 20
+Regen Requested: False
+Long Arc Generation: False
+Short Arc Generation: True`,
+                "custom",
+                "DAG Config",
+                `Dynamic Arc Engine is a script based on SAE. It allows for the generation of Story arcs during gameplay. It posts the current story arc into the plot essentials, while saving your own plot essentials and allowing you to rewrite your own plot essential notes. The AI can use the story arc as a reference directly from the plot essentials during play. The script will give you a system message 1 turn before arc generation. If you do not like a generated arc, you can click Retry (only works on arc-generating turns) to regenerate the story arc.
+
+IMPORTANT
+Do not delete the ___ in the plot essentials. This is the delimiter. Without it, everything will be saved in the plot essentials as your own input, which permanently removes the current story arc from the script. If you accidentally deleted the ___, just keep the plot essentials as they are until the next arc generation and then delete the old arc.
+
+Arc Seed
+You can influence the story arc generation through the Arc Seed story card. For more information on how to use the Arc Seed, look at the Arc Seed story card notes.
+
+Master Enable: True by default. Turn to False to turn the script off entirely.
+
+Interval Turns: How many turns should pass until the next story arc generation. Changing the number resets the cooldown to the new number.
+
+Regen Requested: A manual flag to request a story arc generation on the next turn or retry.
+This serves as a one-time arc generation: turn the flag to true, take a turn or retry, then turn it back to false.
+Alternatively, this works if you don't get good results. Keep the generation on, advance the story or write a story action; now the AI has more input to generate an arc with. Turn it to false again once you are satisfied with your story arc to stop the generation.
+
+Arcs:
+Do not turn both flags to false or true. This will cause the script to behave unpredictably.
+Long Arc Generation: Encourages the AI to write a paragraph. This can take up a whole turn on occasion but will create more detailed story arcs.
+Short Arc Generation: Encourages the AI to write 2 sentences. The length of the sentences can vary; the AI likes to write long sentences for some reason. Less detailed and more generic, but less of a drain on context generation turns, which allows the AI to give longer responses.
+
+Possible problems with other scripts
+Any script that inserts or extracts part of the generated AI output might conflict with this. They could overwrite each other, merge in weird ways, or cancel each other out.
+Any script that uses direct prompt injection. Specifically for Inner Self, this could be solved by adding Inner Self first and DAG after it - that should let DAG's injection take priority if they ever land on the same turn. For other scripts that use prompt injection more frequently, it might require a dedicated prompt injection merge.
+Please note I have not tested this.
+
+Troubleshoot
+If any problems or bugs arise try deleting the config story card and take a turn.`,
+                { returnCard: false }
+            )
+        }
+
+        // -----------------------------
+        // PHASE 3 - CONFIG READOUT
+        // -----------------------------
+
+        const configCard = storyCards.find(card => card.title == "DAG Config");
+        const entry = configCard.entry;
+        const entryLines = entry.split("\n");
+
+        state.DAG.masterEnable = (entryLines.find(line => line.includes("Master Enable:")) || "").toLowerCase().includes("true");
+        state.DAG.intervalTurns = parseInt((entryLines.find(line => line.includes("Interval Turns:")) || "").split(":")[1]);
+        state.DAG.regenRequested = (entryLines.find(line => line.includes("Regen Requested:")) || "").toLowerCase().includes("true");
+        state.DAG.longArcGeneration = (entryLines.find(line => line.includes("Long Arc Generation:")) || "").toLowerCase().includes("true");
+        state.DAG.shortArcGeneration = (entryLines.find(line => line.includes("Short Arc Generation:")) || "").toLowerCase().includes("true");
+
+        // -----------------------------
+        // PHASE 4 - ARC SEED STORY CARD CREATION
+        // -----------------------------
+
+        const ARC_SEED_TEMPLATE =
+`Write the story arc for the near future
+Use a neutral point of view narration style`;
+
+        if (storyCards.find(card => card.title == "Arc Seed") === undefined) {
+
+            addStoryCard(
+                "",
+                ARC_SEED_TEMPLATE,
+                "custom",
+                "Arc Seed",
+                `The arc seed was created with player freedom as the focus, which makes it a bit harder to explain and use, but the payoff is that you have massive freedom to design your arc generation.
+
+If you prefer to play instead of reading long descriptions, this is the only thing you need to know and potentially change.
+Write the story arc for the near future
+This is the arc span; it determines how much the AI is supposed to cover each arc. The AI has no concept of turns, so it needs a phrase telling it that. You probably want to individualize it based on your interval turns and story pacing.
+
+Proper explanations
+To properly explain how Arc Seed works, I have to explain a few things, so please be patient even if it is a long explanation.
+First you need to understand the injection prompt.
+[Base the following on your own understanding of the story so far.] [Seed material and instructions for the next arc: " + seedContent + "]
+The first part anchors the AI to the knowledge of the story it already has, natively, before Arc Seed adds anything. This includes:
+Recent Story (your last several actions - not a fixed number of turns, it scales with your available context)
+Plot Essentials
+Story Summary
+Author's Note
+Story cards whose triggers matched recently (at least the last 4 actions, more with additional available context)
+So everything already included in these sections does not need to be repeated in the Arc Seed to be considered. Note: unlike Plot Essentials, Story Summary can not be read or edited by this script at all - the platform does not expose it to scripting. It's still part of what the AI natively sees, just not something DAG can inspect or write to.
+seedContent is the Arc Seed. Here you can already see that the Arc Seed is designed for instructions and reference material. You can also see that the injection prompt has no instruction on how much content the arc should span - which is exactly why that's a requirement for the Arc Seed to provide. Left blank, the AI has no way to judge scale on its own, and testing showed it tends to default to something thin or generic, especially in Short Arc mode.
+You can not trigger story cards through the Arc Seed.
+
+Examples for using the arc seed
+Arc span
+The arc span is very flexible. You can change it to hours, minutes, months, or far into the future, even to something like "while staying in this city" or "while this quest is active."
+The imagination and preference are the limit.
+
+Weighting
+You can use the Arc Seed as a weighting option. If you mention things here that already exist in your Plot Essentials, Author's Note, or Story Cards, you give them more weight by mentioning them again.
+They're mentioned in the base understanding and now mentioned again, which gives them more weight and priority.
+
+Instructions
+Keep the story consistent with the following genres: Fantasy, Horror, Survival
+Focus on specific actions, themes, and so on
+Do not include these themes
+Display the arc as 10 short steps of what happens next (this might or might not work; I just made it up)
+Honestly, there is a lot you can come up with here that I can not think of.
+
+Temporary instructions
+For the next arc generation, introduce a quest to slay 6 garden gnomes
+For the next arc, lay the groundwork for the bard to seduce the dragon
+For the next arc, Karen will throw a temper tantrum because her coffee was decaf.
+Please remember to remove these temporary instructions before the next arc generation.`,
+                { returnCard: false }
+            )
+        }
+
+        // -----------------------------
+        // 4.1 - ARC SEED MIGRATION (BLANK CARD BACKFILL)
+        // -----------------------------
+
+        const seedCardIndex = storyCards.findIndex(card => card.title == "Arc Seed");
+
+        if (seedCardIndex !== -1 && storyCards[seedCardIndex].entry.trim() === "") {
+            updateStoryCard(
+                seedCardIndex,
+                storyCards[seedCardIndex].keys,
+                ARC_SEED_TEMPLATE
+            );
+        }
+
+        // -----------------------------
+        // PHASE 5 - MASTER ENABLE GATE (CONTEXT)
+        // -----------------------------
+
+        if (state.DAG.masterEnable === false) {
+            return text;
+        }
+
+        // -----------------------------
+        // PHASE 6 - NEW TURN CHECK (self-contained)
+        // -----------------------------
+
+        if (state.DAG.currentTurn === undefined) {
+            state.DAG.currentTurn = info.actionCount + 1;
+        }
+
+        if (state.DAG.currentTurn == info.actionCount) {
+            state.DAG.newTurn = true;
+            state.DAG.currentTurn = info.actionCount + 1;
+        } else {
+            state.DAG.newTurn = false;
+            state.DAG.currentTurn = info.actionCount + 1;
+        }
+
+        // -----------------------------
+        // PHASE 7 - COUNTDOWN
+        // -----------------------------
+
+        // -----------------------------
+        // 7.1 - SEED (FIRST RUN ONLY)
+        // -----------------------------
+
+        if (state.DAG.lastIntervalTurns === undefined) {
+            state.DAG.lastIntervalTurns = state.DAG.intervalTurns;
+        }
+
+        if (state.DAG.cooldown === undefined) {
+            state.DAG.cooldown = 0;
+        }
+
+        // -----------------------------
+        // 7.2 - CONFIG-CHANGE DETECTION
+        // -----------------------------
+
+        let intervalChanged = false;
+
+        if (state.DAG.intervalTurns != state.DAG.lastIntervalTurns) {
+            state.DAG.cooldown = state.DAG.intervalTurns;
+            state.DAG.lastIntervalTurns = state.DAG.intervalTurns;
+            intervalChanged = true;
+        }
+
+        // -----------------------------
+        // 7.3 - REGEN CHECK
+        // -----------------------------
+
+        if (intervalChanged === false && state.DAG.regenRequested === true) {
+            state.DAG.cooldown = state.DAG.intervalTurns;
+        }
+
+        // -----------------------------
+        // 7.4 - COOLDOWN REDUCTION
+        // -----------------------------
+
+        if (intervalChanged === false && state.DAG.regenRequested === false && state.DAG.newTurn === true) {
+            state.DAG.cooldown = state.DAG.cooldown - 1;
+        }
+
+        // -----------------------------
+        // 7.5 - COOLDOWN RESET
+        // -----------------------------
+
+        if (state.DAG.cooldown < 0) {
+            state.DAG.cooldown = state.DAG.intervalTurns - 1;
+        }
+
+        // -----------------------------
+        // PHASE 8 - PROMPT CONSTRUCTION
+        // -----------------------------
+
+        // -----------------------------
+        // 8.1 - TRIGGER EVALUATION
+        // -----------------------------
+
+        state.DAG.triggerArc = (state.DAG.regenRequested === true)
+            || (state.DAG.cooldown <= 0);
+
+        // -----------------------------
+        // 8.2 - SOURCING
+        // -----------------------------
+
+        let seedContent = "";
+
+        if (state.DAG.triggerArc === true) {
+
+            const seedCard = storyCards.find(card => card.title == "Arc Seed");
+            seedContent = seedCard.entry.trim();
+        }
+
+        // -----------------------------
+        // 8.3 - ASSEMBLY AND INJECTION
+        // -----------------------------
+
+        if (state.DAG.triggerArc === true) {
+
+            let injection = "";
+
+            injection += "[Base the following on your own understanding of the story so far.] ";
+
+            if (seedContent !== "") {
+                injection += "[Seed material and instructions for the next arc: " + seedContent + "]" + " ";
+            }
+
+            if (state.DAG.longArcGeneration === true) {
+                injection += "[Begin your response with a paragraph in this format: ARC: <write a story arc>. Then continue the story normally on the next line.]";
+            }
+
+            if (state.DAG.shortArcGeneration === true) {
+                injection += "[Begin your response with 2 sentences in this format: ARC: <write a story arc>. Then continue the story normally on the next line.]";
+            }
+
+            text = text + " " + injection;
+        }
+
+    }
+
+    // -----------------------------
+    // OUTPUT HOOK
+    // -----------------------------
+
+    if (hook === "output") {
+
+        // -----------------------------
+        // PHASE 9 - MASTER ENABLE GATE (OUTPUT)
+        // -----------------------------
+
+        if (state.DAG.masterEnable === false) {
+            return text;
+        }
+
+        // -----------------------------
+        // PHASE 10 - OUTPUT EXTRACTION
+        // -----------------------------
+
+        let match = null;
+
+        if (state.DAG.triggerArc === true) {
+
+            match = text.match(/^\s*ARC:\s*(.+)/);
+
+            if (match) {
+                state.DAG.currentArc = match[1].trim();
+                text = text.replace(match[0], "").trim();
+            }
+        }
+
+        // -----------------------------
+        // PHASE 11 - SYSTEM MESSAGES
+        // -----------------------------
+
+        // -----------------------------
+        // 11.1 - NEXT TURN WARNING
+        // -----------------------------
+
+        if (state.DAG.cooldown === 1) {
+            state.message = "A new story arc will be generated next turn.";
+        }
+
+        // -----------------------------
+        // 11.2 - GENERATION RESULT
+        // -----------------------------
+
+        if (state.DAG.triggerArc === true) {
+
+            if (match) {
+                state.message = "Arc generation successful, please check the Plot Essentials for the updated arc. Retry for new arc generation.";
+            } else {
+                state.message = "Arc generation failed, please retry. If arc generation keeps failing, turn Regen Requested = True and start a new turn.";
+            }
+        }
+
+        // -----------------------------
+        // 11.3 - INVALID CONFIG WARNING
+        // -----------------------------
+
+        if (Number.isNaN(state.DAG.intervalTurns)) {
+            state.message = "Invalid Interval Turns input. Script will not work until corrected.";
+        }
+
+        // -----------------------------
+        // PHASE 12 - PLOT ESSENTIALS REBUILD
+        // -----------------------------
+
+        const DAG_DELIMITER = "___";
+
+        if (match) {
+
+            const currentField = state.memory.context || "";
+            let playerEssentials;
+
+            if (currentField.includes(DAG_DELIMITER)) {
+                playerEssentials = currentField.substring(0, currentField.indexOf(DAG_DELIMITER)).trim();
+            } else {
+                playerEssentials = currentField;
+            }
+
+            state.memory.context = playerEssentials
+                + "\n" + DAG_DELIMITER + "\n"
+                + "Current Arc: " + state.DAG.currentArc;
+        }
+
+    }
+
+    return text;
+}
+
+})();
+
+// your other scripts go here

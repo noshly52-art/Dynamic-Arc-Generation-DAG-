@@ -1,0 +1,13 @@
+// DAG does not process Input. It only reads player text via `history`,
+// which is available in Context and Output, and Input does not run on
+// Retry/Continue - so nothing here would be reliable even if DAG needed it.
+
+const modifier = (text) => {
+
+    // your other scripts go here
+
+    return { text };
+}
+
+// Don't modify this part
+modifier(text)

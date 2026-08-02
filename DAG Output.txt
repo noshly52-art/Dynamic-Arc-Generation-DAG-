@@ -1,0 +1,11 @@
+const modifier = (text) => {
+
+    // your other scripts go here
+
+    text = DAG("output");
+
+    return { text };
+}
+
+// Don't modify this part
+modifier(text)

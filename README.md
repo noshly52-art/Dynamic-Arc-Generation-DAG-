@@ -7,6 +7,7 @@ DAG is a script for Dungeon AI, based on SAE. It creates story arcs and automati
 It includes:
 
 A new turn check, so the cooldown only advances when you actually take a new turn, not on retries.
+
 The ability to regenerate arcs on an arc-generating turn through Retry.
 Manual arc generation.
 Two modes to generate short or long story arcs.
